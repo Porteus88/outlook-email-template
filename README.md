@@ -62,9 +62,18 @@ Each saved set is listed under the box:
 Sets follow their items when you reorder or duplicate; a deleted item is dropped from any set that used it.
 
 **All shortcuts in one place** — Editor mode has a **⌨ Shortcuts** section listing every body, add-on,
-signature and set with its shortcut box, plus a filter.
+signature and set with its shortcut box, plus a filter. **🖨 Print shortcuts** there prints a
+one-page list of every shortcut in the current profile (shortcut, type, name, and what it inserts).
+
+**Backups and exports include shortcuts.** Part shortcuts and shortcut sets are saved in backups, in the
+Export file, and brought back by Restore and Import. The Export window shows how many shortcuts are included.
 
 ## Changelog
+### 2.4.0
+- **🖨 Print shortcuts** button in Editor mode's Shortcuts section: a sorted, printable list of every shortcut in the profile, with what each one inserts (sets list their parts).
+- Export window shows how many shortcuts and sets are included; backups, export, restore and import all carry shortcuts and sets (verified).
+- Blank example template now shows a part shortcut, a shortcut set and the automatic variables.
+
 ### 2.3.0
 - **Shortcut sets:** save the panel's choices (content type + bodies + add-ons + signature) under one `;shortcut`; typing it in an email does a full insert including subject/CC/BCC. Load, replace, rename or delete sets from the list under the Insert button.
 - **Shortcut box on every row** in Editor mode for bodies, add-ons and signatures (Enter saves, Esc reverts, empty removes).

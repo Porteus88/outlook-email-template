@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Outlook Email Template Tool
 // @namespace    https://github.com/Porteus88/outlook-email-template
-// @version      2.3.0
+// @version      2.4.0
 // @description  Email template builder for Outlook web. Use mode = simple dropdowns; Editor mode = add, edit, reorder, duplicate, delete, favourites, import/export, backups. Output always follows list order. Profiles, {{variables}}, dark mode, undo, snippets, CC/BCC, usage tracking.
 // @author       Clint (Porteus88)
 // @match        https://outlook.office.com/*
@@ -20,7 +20,7 @@
 (function () {
     'use strict';
 
-    const VERSION = '2.3.0';
+    const VERSION = '2.4.0';
     let initAttempts = 0;
     const MAX_ATTEMPTS = 50;
 
@@ -1154,7 +1154,9 @@
         const rg = el('div', { className: 'ett-radio-group' });
         rg.appendChild(createRadioOption(rg, 'ett-export-type', 'blank', 'Blank Template', 'An example file showing the format.', true));
         const d = currentData;
-        rg.appendChild(createRadioOption(rg, 'ett-export-type', 'current', 'Current Templates', d.contentTypes.length + ' types, ' + d.messageBodies.length + ' bodies, ' + d.conditionals.length + ' add-ons, ' + d.signatures.length + ' signatures', false));
+        const sc = allShortcuts();
+        rg.appendChild(createRadioOption(rg, 'ett-export-type', 'current', 'Current Templates', d.contentTypes.length + ' types, ' + d.messageBodies.length + ' bodies, ' + d.conditionals.length + ' add-ons, ' + d.signatures.length + ' signatures, '
+            + sc.length + ' shortcut' + (sc.length === 1 ? '' : 's') + ' (' + sc.filter(s => s.kind === 'Set').length + ' sets)', false));
         body.appendChild(rg);
         btns.appendChild(el('button', { className: 'ett-btn ett-btn-secondary', textContent: 'Cancel', onClick: () => overlay.remove() }));
         btns.appendChild(el('button', { className: 'ett-btn ett-btn-purple', textContent: '📥 Download', onClick: () => {
@@ -1165,9 +1167,11 @@
     function downloadBlankTemplate() {
         const t = {
             contentTypes: [{ name: 'Meeting Request', subject: 'Meeting Request: {{topic}}', cc: '', bcc: '' }],
-            messageBodies: [{ name: 'Greeting', content: 'Dear {{recipient}},\n\nI hope this email finds you well.', contentTypeId: null, favorite: false }],
-            conditionals: [{ name: 'Urgency Note', content: 'Please note this requires attention by {{deadline}}.', contentTypeId: null, favorite: false }],
-            signatures: [{ name: 'Professional', content: 'Best regards,\n\n{{my_name}}\n{{my_title}}', favorite: false }]
+            messageBodies: [{ name: 'Greeting', content: 'Dear {{first_name}},\n\nI hope this email finds you well.', contentTypeId: null, favorite: false, shortcut: ';greet' }],
+            conditionals: [{ name: 'Urgency Note', content: 'Please note this requires attention by {{date+7}}.', contentTypeId: null, favorite: false }],
+            signatures: [{ name: 'Professional', content: 'Best regards,\n\n{{my_name}}\n{{my_title}}', favorite: false, shortcut: ';sig' }],
+            // Shortcut sets: positions (0 = first item) in each list above
+            combos: [{ shortcut: ';meet', contentType: 0, messageBodies: [0], conditionals: [0], signature: 0 }]
         };
         downloadFile(JSON.stringify(t, null, 2), 'email-template-blank.json', 'application/json');
         showToast('Blank template downloaded', 'success');
@@ -1339,6 +1343,9 @@
         scs.appendChild(el('div', { className: 'ett-var-help', textContent: 'Every body, add-on, signature and saved set. Type a shortcut in a box and press Enter; clear the box to remove it.' }));
         scs.appendChild(scFilter);
         scs.appendChild(el('div', { className: 'ett-sc-list', id: 'ett-sc-list' }));
+        scs.appendChild(el('div', { className: 'ett-tool-buttons' }, [
+            el('button', { className: 'ett-btn ett-btn-secondary', id: 'ett-print-sc', textContent: '🖨 Print shortcuts', title: 'Print a list of every shortcut in this profile', onClick: printShortcuts })
+        ]));
         content.appendChild(scs);
 
         // Editor-only: Import / Export
@@ -1728,6 +1735,57 @@
             el('div', { className: 'ett-mname', title: r.title, textContent: r.name }),
             shortcutBox(r.sc, r.commit)
         ])));
+    }
+
+    // v2.4.0: every shortcut in the current profile, sorted by shortcut
+    function allShortcuts() {
+        const out = [];
+        [['messageBodies', 'Body'], ['conditionals', 'Add-on'], ['signatures', 'Signature']].forEach(([key, kind]) =>
+            currentData[key].forEach((it, i) => { if (it.shortcut) out.push({ sc: it.shortcut, kind, name: itemName(it, i), detail: it.content || '' }); }));
+        (currentData.combos || []).forEach(c => out.push({ sc: c.shortcut, kind: 'Set', name: comboSummary(c), detail: comboSummary(c, true) }));
+        return out.sort((a, b) => a.sc.localeCompare(b.sc));
+    }
+    // v2.4.0: print a one-page list of shortcuts. Built with DOM calls (no HTML strings) in a hidden
+    // iframe, so it works under Outlook's security rules and isn't blocked as a pop-up.
+    function printShortcuts() {
+        const list = allShortcuts();
+        if (!list.length) { showToast('No shortcuts yet — add one in a row\'s shortcut box first.', 'error'); return; }
+        const prof = profilesData.profiles.find(p => p.id === profilesData.activeId);
+        const frame = el('iframe', { title: 'Print shortcuts', style: { position: 'fixed', right: '0', bottom: '0', width: '0', height: '0', border: '0' } });
+        document.body.appendChild(frame);
+        const doc = frame.contentDocument, mk = (tag, txt, cls) => { const n = doc.createElement(tag); if (txt != null) n.textContent = txt; if (cls) n.className = cls; return n; };
+        doc.title = 'Email template shortcuts';
+        const style = mk('style', [
+            'body{font-family:"Segoe UI",Arial,sans-serif;color:#111;margin:24px;font-size:12px}',
+            'h1{font-size:18px;margin:0 0 2px}.sub{color:#555;margin:0 0 14px}',
+            'table{border-collapse:collapse;width:100%}th,td{border:1px solid #bbb;padding:6px 8px;text-align:left;vertical-align:top}',
+            'th{background:#eee;font-size:11px;text-transform:uppercase;letter-spacing:.03em}tr{page-break-inside:avoid}',
+            '.sc{font-family:Consolas,monospace;font-weight:700;white-space:nowrap;font-size:13px}.kind{white-space:nowrap}',
+            '.detail{color:#444;white-space:pre-line}.how{margin-top:14px;color:#555;font-size:11px}'
+        ].join('\n'));
+        doc.head.appendChild(style);
+        const b = doc.body;
+        b.appendChild(mk('h1', 'Email template shortcuts'));
+        b.appendChild(mk('p', 'Profile: ' + (prof ? prof.name : 'Default') + ' · ' + list.length + ' shortcut' + (list.length === 1 ? '' : 's') + ' · printed ' + new Date().toLocaleDateString('en-CA', { year: 'numeric', month: 'long', day: 'numeric' }), 'sub'));
+        const table = mk('table'), head = mk('tr');
+        ['Shortcut', 'Type', 'Name', 'What it inserts'].forEach(h => head.appendChild(mk('th', h)));
+        table.appendChild(mk('thead')).appendChild(head);
+        const tbody = table.appendChild(mk('tbody'));
+        const clip = (t) => t.length > 220 ? t.slice(0, 220).trimEnd() + '…' : t;
+        list.forEach(s => {
+            const tr = mk('tr');
+            tr.appendChild(mk('td', s.sc, 'sc'));
+            tr.appendChild(mk('td', s.kind, 'kind'));
+            tr.appendChild(mk('td', s.kind === 'Set' ? 'Whole template' : s.name));
+            tr.appendChild(mk('td', clip(s.detail), 'detail'));
+            tbody.appendChild(tr);
+        });
+        b.appendChild(table);
+        b.appendChild(mk('p', 'In an Outlook email, type the shortcut and press Space, Tab or Enter. A "Set" inserts the whole template and fills the subject, CC and BCC.', 'how'));
+        const cleanup = () => setTimeout(() => frame.remove(), 1000);
+        frame.contentWindow.addEventListener('afterprint', cleanup);
+        setTimeout(() => { try { frame.contentWindow.focus(); frame.contentWindow.print(); } catch (e) { showToast('Could not open the print window.', 'error'); frame.remove(); } }, 50);
+        setTimeout(() => { if (document.contains(frame)) frame.remove(); }, 120000); // safety net
     }
 
     function refreshUI() {
