@@ -22,8 +22,36 @@ Tampermonkey userscript that adds a floating template builder to Outlook on the 
 - **Ctrl+Shift+M** – toggle Editor mode
 - While the panel has focus: **Ctrl+Enter** insert · **Esc** collapse · **Ctrl+Z** undo
 - `{{variable}}` placeholders prompt for values on insert.
+- In an email, type a **;shortcut** (e.g. `;late`) then **Space**, **Tab** or **Enter** to expand it.
+
+## Automatic variables
+These are filled in for you in the fill-in box (marked **AUTO**). You can still change them before inserting.
+
+| Variable | Fills with |
+|---|---|
+| `{{first_name}}` | First name(s) of the people in the **To** field: "John", or "John and Jane" |
+| `{{last_name}}` | Last name of the first person in **To** |
+| `{{full_name}}` | "John Smith" (works with both "John Smith" and "Smith, John") |
+| `{{today}}` | Today, e.g. "Monday, November 30" |
+| `{{date+7}}` / `{{date-2}}` | That many calendar days from today |
+| `{{schoolday+3}}` | That many weekdays from today (skips Saturday and Sunday) |
+
+If no one is in the To field yet, the name boxes stay empty for you to type.
+
+## Type-to-expand shortcuts
+In Editor mode, edit any Message Body, Conditional Add-on or Signature and fill in **Shortcut**, e.g. `;late`.
+Then in any email, type `;late` and press Space/Tab/Enter: the shortcut is replaced with that text
+(the fill-in box appears first if it has `{{variables}}`). Shortcuts start with `;`, must be unique,
+and only trigger at the start of a word. Press Esc in the fill-in box to cancel and keep what you typed.
 
 ## Changelog
+### 2.2.0
+- **Automatic variables:** `{{first_name}}`, `{{last_name}}`, `{{full_name}}` from the To field; `{{today}}`, `{{date+N}}`, `{{date-N}}`, `{{schoolday+N}}`. Shown as AUTO in the fill-in box and editable.
+- **Type-to-expand shortcuts:** give any body, add-on or signature a `;shortcut`; typing it + Space/Tab/Enter in the message body inserts the text in place.
+- Shortcuts appear as tags in Editor mode and the snippet picker (which can also filter by shortcut).
+- Fill-in box focuses the first empty value.
+- Panel and toasts fit narrow screens (360 px) instead of running off the left edge.
+
 ### 2.1.1
 - Insert now works in Outlook's message body again (its "…press Alt+F10 to exit" label was mistaken for the To field).
 - With no remembered cursor, text goes at the top of the body — above the signature and the quoted thread in replies.

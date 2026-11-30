@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Outlook Email Template Tool
 // @namespace    https://github.com/Porteus88/outlook-email-template
-// @version      2.1.1
+// @version      2.2.0
 // @description  Email template builder for Outlook web. Use mode = simple dropdowns; Editor mode = add, edit, reorder, duplicate, delete, favourites, import/export, backups. Output always follows list order. Profiles, {{variables}}, dark mode, undo, snippets, CC/BCC, usage tracking.
 // @author       Clint (Porteus88)
 // @match        https://outlook.office.com/*
@@ -20,7 +20,7 @@
 (function () {
     'use strict';
 
-    const VERSION = '2.1.1';
+    const VERSION = '2.2.0';
     let initAttempts = 0;
     const MAX_ATTEMPTS = 50;
 
@@ -68,11 +68,12 @@
         .ett-root.ett-editing .ett-use-only { display:none !important; }
 
         .ett-container {
-            position:fixed; top:80px; right:20px; width:440px; min-width:340px;
+            position:fixed; top:80px; right:20px; width:440px; min-width:min(340px, calc(100vw - 16px)); max-width:calc(100vw - 16px);
             background:var(--e-bg); border:1px solid var(--e-border); border-radius:12px;
             box-shadow:0 8px 32px rgba(0,0,0,.18),0 2px 8px rgba(0,0,0,.08);
             z-index:2147483646;
         }
+        @media (max-width: 480px) { .ett-container { right:8px; } }
         .ett-container.ett-collapsed { width:60px !important; height:60px !important; min-width:0; border-radius:30px; overflow:hidden; }
         .ett-container.ett-collapsed .ett-content,
         .ett-container.ett-collapsed .ett-header-title,
@@ -106,7 +107,7 @@
         .ett-top-row { display:flex; justify-content:flex-end; gap:6px; margin-bottom:10px; }
 
         /* TOAST */
-        .ett-toast { position:fixed; bottom:30px; left:50%; transform:translateX(-50%) translateY(100px); padding:12px 24px; border-radius:8px; font-size:13px; font-weight:500; z-index:2147483647; opacity:0; transition:all .3s ease; pointer-events:none; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; max-width:400px; text-align:center; color:#fff; }
+        .ett-toast { position:fixed; bottom:30px; left:50%; transform:translateX(-50%) translateY(100px); padding:12px 24px; border-radius:8px; font-size:13px; font-weight:500; z-index:2147483647; opacity:0; transition:all .3s ease; pointer-events:none; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; max-width:min(400px, calc(100vw - 32px)); text-align:center; color:#fff; }
         .ett-toast.ett-toast-visible { opacity:1; transform:translateX(-50%) translateY(0); }
         .ett-toast-success { background:#48bb78; box-shadow:0 4px 12px rgba(72,187,120,.4); }
         .ett-toast-error { background:#e53e3e; box-shadow:0 4px 12px rgba(229,62,62,.4); }
@@ -254,6 +255,9 @@
         .ett-var-name { font-size:12px; font-weight:600; color:var(--e-warn-tx); background:var(--e-warn-bg); border:1px solid var(--e-warn-bd); padding:2px 8px; border-radius:4px; min-width:90px; }
         .ett-snip-row { display:flex; align-items:center; gap:6px; padding:8px 10px; border-bottom:1px solid var(--e-border); cursor:pointer; font-size:12px; }
         .ett-snip-row:hover { background:var(--e-hover); }
+        .ett-var-row .ett-input { flex:1; min-width:0; }
+        .ett-var-auto { font-size:9px; font-weight:700; text-transform:uppercase; letter-spacing:.04em; color:var(--e-badge-tx); background:var(--e-badge-bg); border-radius:3px; padding:1px 5px; white-space:nowrap; }
+        .ett-var-help { font-size:11px; color:var(--e-muted); margin-top:4px; line-height:1.5; }
     `;
 
     // ============================================================================
@@ -277,6 +281,7 @@
     ];
     const SEL_KEY = { contentTypes: 'contentType', messageBodies: 'messageBodies', conditionals: 'conditionals', signatures: 'signature' };
     const cfgByKey = (key) => SECTIONS.find(s => s.key === key);
+    const SHORTCUT_KEYS = ['messageBodies', 'conditionals', 'signatures']; // lists whose items can have a ;shortcut
 
     const uniqSorted = (a) => Array.from(new Set(a)).sort((x, y) => x - y);
 
@@ -288,7 +293,17 @@
             if (it.contentTypeId === '' || it.contentTypeId === undefined || it.contentTypeId === null) it.contentTypeId = null;
             else { const n = parseInt(it.contentTypeId, 10); it.contentTypeId = (isNaN(n) || n < 0 || n >= out.contentTypes.length) ? null : n; }
         }));
+        dedupeShortcuts(out);
         return out;
+    }
+    // v2.2.0: keep shortcuts valid and unique (first one wins, e.g. after a merge import)
+    function dedupeShortcuts(data) {
+        const seen = new Set();
+        SHORTCUT_KEYS.forEach(k => data[k].forEach(it => {
+            if (!('shortcut' in it)) return;
+            const sc = normalizeShortcut(it.shortcut);
+            if (!sc || seen.has(sc)) delete it.shortcut; else { it.shortcut = sc; seen.add(sc); }
+        }));
     }
     function normalizeSel(s) {
         const out = clone(DEFAULT_SEL);
@@ -490,17 +505,45 @@
                 value: it.contentTypeId == null ? '' : String(it.contentTypeId)
             });
         }
-        f.push({ key: 'content', label: cfg.key === 'signatures' ? 'Content' : 'Content (use {{variable}} for fill-ins)', type: 'textarea', value: it.content || '' });
+        f.push({ key: 'content', label: cfg.key === 'signatures' ? 'Content' : 'Content (use {{variable}} for fill-ins)', type: 'textarea', value: it.content || '',
+            help: 'Filled in automatically: {{first_name}} {{last_name}} {{full_name}} (from the To field), {{today}}, {{date+7}}, {{schoolday+3}} (skips weekends).' });
+        f.push({ key: 'shortcut', label: 'Shortcut (optional) — type it in an email, then press Space or Tab', type: 'text', value: it.shortcut || '', placeholder: ';late' });
         return f;
+    }
+    // v2.2.0: shortcuts are ";" + letters/numbers/-/_  (stored lower-case, ";" added if missing)
+    function normalizeShortcut(s) {
+        s = String(s || '').trim().toLowerCase();
+        if (!s) return '';
+        if (!s.startsWith(';')) s = ';' + s;
+        return /^;[\p{L}\p{N}_-]{1,30}$/u.test(s) ? s : null;
+    }
+    function shortcutOwner(sc) {
+        for (const key of SHORTCUT_KEYS) {
+            const i = currentData[key].findIndex(it => it.shortcut === sc);
+            if (i >= 0) return { key, i, it: currentData[key][i] };
+        }
+        return null;
+    }
+    // Returns false (and shows a toast) if the shortcut is malformed or already used by another item
+    function checkShortcut(v, cfgKey, idx) {
+        if (!('shortcut' in v)) return true;
+        const sc = normalizeShortcut(v.shortcut);
+        if (sc === null) { showToast('Shortcuts use letters, numbers, - or _ only (e.g. ;late)', 'error'); return false; }
+        const owner = sc && shortcutOwner(sc);
+        if (owner && !(owner.key === cfgKey && owner.i === idx)) { showToast(sc + ' is already used by "' + owner.it.name + '"', 'error'); return false; }
+        v.shortcut = sc;
+        return true;
     }
     function parseVals(v) {
         const out = Object.assign({}, v);
         if ('contentTypeId' in out) out.contentTypeId = out.contentTypeId === '' ? null : parseInt(out.contentTypeId, 10);
+        if (out.shortcut === '') delete out.shortcut;
         return out;
     }
     function addItem(cfg) {
         showModal('Add ' + cfg.title, fieldsFor(cfg, cfg.multi ? { contentTypeId: sel.contentType } : null), (v) => {
             if (!v.name.trim()) { showToast('Name is required', 'error'); return false; }
+            if (!checkShortcut(v, cfg.key, -1)) return false;
             const base = { favorite: false };
             if (cfg.multi) base.contentTypeId = sel.contentType; // default link = current content type
             mutateList(cfg.key, 'Add ' + cfg.title.toLowerCase(), arr => arr.push(Object.assign(base, parseVals(v))));
@@ -511,7 +554,11 @@
         const it = currentData[cfg.key][i]; if (!it) return;
         showModal('Edit ' + cfg.title, fieldsFor(cfg, it), (v) => {
             if (!v.name.trim()) { showToast('Name is required', 'error'); return false; }
-            mutateList(cfg.key, 'Edit ' + cfg.title.toLowerCase(), arr => { Object.assign(arr[i], parseVals(v)); });
+            if (!checkShortcut(v, cfg.key, i)) return false;
+            mutateList(cfg.key, 'Edit ' + cfg.title.toLowerCase(), arr => {
+                Object.assign(arr[i], parseVals(v));
+                if ('shortcut' in v && !v.shortcut) delete arr[i].shortcut; // shortcut box was cleared
+            });
         });
     }
     function deleteItem(cfg, i) {
@@ -528,6 +575,7 @@
     function cloneItem(cfg, i) {
         const it = currentData[cfg.key][i]; if (!it) return;
         const copy = clone(it); copy.name = itemName(it, i) + ' (copy)';
+        delete copy.shortcut; // shortcuts must stay unique
         mutateList(cfg.key, 'Duplicate', arr => arr.splice(i + 1, 0, copy));
         showToast('Duplicated', 'success');
     }
@@ -632,23 +680,93 @@
     function fillVariables(text, values) {
         return text.replace(/\{\{([^}]+)\}\}/g, (match, vn) => { const t = vn.trim(); return values[t] ? values[t] : match; });
     }
+    // ---- v2.2.0: automatic variables -------------------------------------------
+    // {{first_name}} {{last_name}} {{full_name}}  — from the To field of the open email
+    // {{today}}  {{date+7}}  {{date-2}}           — calendar days
+    // {{schoolday+3}}                              — skips Saturdays and Sundays
+    const fmtDate = (d) => d.toLocaleDateString('en-CA', { weekday: 'long', month: 'long', day: 'numeric' });
+    function dateVariable(name) {
+        const key = name.replace(/\s+/g, '').toLowerCase();
+        if (key === 'today' || key === 'date') return fmtDate(new Date());
+        let m = key.match(/^date([+-])(\d{1,3})$/);
+        if (m) { const d = new Date(); d.setDate(d.getDate() + (m[1] === '-' ? -1 : 1) * parseInt(m[2], 10)); return fmtDate(d); }
+        m = key.match(/^schoolday\+(\d{1,3})$/);
+        if (m) {
+            const d = new Date(); let left = parseInt(m[1], 10);
+            while (left > 0) { d.setDate(d.getDate() + 1); if (d.getDay() !== 0 && d.getDay() !== 6) left--; }
+            return fmtDate(d);
+        }
+        return null;
+    }
+    const titleCase = (s) => (s === s.toUpperCase() || s === s.toLowerCase()) ? s.toLowerCase().replace(/(^|[\s'-])(\p{L})/gu, (a, b, c) => b + c.toUpperCase()) : s;
+    // Accepts "First Last", "Last, First", "Last, First Middle", "First Last <a@b.ca>", "First Last (Student)"
+    function parsePersonName(raw) {
+        let s = String(raw || '').replace(/<[^>]*>/g, ' ').replace(/\([^)]*\)/g, ' ').replace(/\S+@\S+/g, ' ')
+            .replace(/\s+-\s+.*$/, '').replace(/\s+/g, ' ').trim().replace(/^["']|["']$/g, '');
+        if (!s || !/\p{L}/u.test(s)) return null;
+        let first, last;
+        if (s.includes(',')) {
+            const [l, f] = s.split(',').map(x => x.trim());
+            if (!f) return null;
+            first = f.split(' ')[0]; last = l;
+        } else {
+            const w = s.split(' ');
+            first = w[0]; last = w.length > 1 ? w[w.length - 1] : '';
+        }
+        first = titleCase(first); last = titleCase(last);
+        return { first, last, full: last ? first + ' ' + last : first };
+    }
+    // Reads the people in the open email's To field (recipient "pills")
+    function getToRecipients() {
+        const well = findRecipientField('To');
+        if (!well) return [];
+        const scope = well.isContentEditable ? well : (well.closest('[role="group"]') || (well.parentElement && well.parentElement.parentElement) || well.parentElement);
+        if (!scope) return [];
+        const raws = [];
+        scope.querySelectorAll('[role="button"], [role="listitem"], [role="option"], span[title], [data-lpc-hover-target-id]').forEach(n => {
+            if (n === well || n.closest('.ett-root') || n.querySelector('[role="button"], [role="listitem"]')) return;
+            const txt = (n.textContent || '').trim();
+            const t = txt || n.getAttribute('title') || n.getAttribute('aria-label') || '';
+            if (t && !/^(to|cc|bcc|remove|delete)\b/i.test(t)) raws.push(t);
+        });
+        if (!raws.length && well.isContentEditable) raws.push(...(well.innerText || '').split(/[;\n]/));
+        const seen = new Set(), people = [];
+        raws.forEach(r => { const p = parsePersonName(r); if (p && !seen.has(p.full.toLowerCase())) { seen.add(p.full.toLowerCase()); people.push(p); } });
+        return people;
+    }
+    const joinNames = (a) => a.length < 2 ? (a[0] || '') : a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1];
+    function autoVariableValue(name, people) {
+        const key = name.replace(/\s+/g, '').toLowerCase();
+        if (key === 'first_name' || key === 'firstname') return people.length ? joinNames(people.map(p => p.first)) : null;
+        if (key === 'full_name' || key === 'fullname') return people.length ? joinNames(people.map(p => p.full)) : null;
+        if (key === 'last_name' || key === 'lastname') return people.length ? people[0].last || null : null;
+        return dateVariable(name);
+    }
+    const isNameVariable = (name) => /^(first_?name|last_?name|full_?name)$/i.test(name.replace(/\s+/g, ''));
+
     // texts: array of strings (e.g. [body, subject]); callback receives the filled array in the same order
     function showVariableModal(texts, callback) {
         const variables = Array.from(new Set([].concat(...texts.map(t => extractVariables(t || '')))));
         if (!variables.length) { callback(texts); return; }
         const inputs = [];
+        const people = variables.some(isNameVariable) ? getToRecipients() : [];
         const { overlay, body, btns } = modalShell('📝 Fill in Template Variables');
-        body.appendChild(el('div', { className: 'ett-modal-description', textContent: 'Fill in values below. Leave blank to keep the placeholder.' }));
+        body.appendChild(el('div', { className: 'ett-modal-description', textContent: 'Fill in values below. Values marked AUTO were filled in for you — check them before inserting. Leave blank to keep the placeholder.' }));
         variables.forEach(v => {
-            const inp = el('input', { className: 'ett-input', type: 'text', placeholder: v });
+            const auto = autoVariableValue(v, people);
+            const inp = el('input', { className: 'ett-input', type: 'text', placeholder: isNameVariable(v) ? 'No recipient found — type a name' : v });
+            if (auto) inp.value = auto;
             inputs.push({ v, inp });
-            body.appendChild(el('div', { className: 'ett-var-row' }, [el('span', { className: 'ett-var-name', textContent: '{{' + v + '}}' }), inp]));
+            const row = [el('span', { className: 'ett-var-name', textContent: '{{' + v + '}}' }), inp];
+            if (auto) row.push(el('span', { className: 'ett-var-auto', textContent: 'auto' }));
+            body.appendChild(el('div', { className: 'ett-var-row' }, row));
         });
         const apply = () => { const vals = {}; inputs.forEach(x => { vals[x.v] = x.inp.value; }); overlay.remove(); callback(texts.map(t => fillVariables(t || '', vals))); };
         inputs.forEach(x => x.inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); apply(); } }));
         btns.appendChild(el('button', { className: 'ett-btn ett-btn-secondary', textContent: 'Skip', onClick: () => { overlay.remove(); callback(texts); } }));
         btns.appendChild(el('button', { className: 'ett-btn ett-btn-primary', textContent: 'Apply & Insert', onClick: apply }));
-        setTimeout(() => inputs[0].inp.focus(), 50);
+        // Focus the first box still needing a value; if everything was auto-filled, focus the first one
+        setTimeout(() => { const t = inputs.find(x => !x.inp.value) || inputs[0]; t.inp.focus(); t.inp.select(); }, 50);
     }
 
     // ============================================================================
@@ -831,23 +949,74 @@
         });
     }
 
+    // ============================================================================
+    // v2.2.0: TYPE-TO-EXPAND SHORTCUTS
+    // Type ";late" in the message body and press Space, Tab or Enter → the item's text replaces it.
+    // The shortcut text is only removed once the text is actually inserted, so cancelling the
+    // variable box leaves ";late" in place.
+    // ============================================================================
+    // After a cancelled expansion the cursor sits right after ";late" — the next Space there
+    // should just type a space, not re-open the box.
+    let cancelledShortcutAt = null;
+    function setupShortcutExpander() {
+        document.addEventListener('keydown', (e) => {
+            if (e.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
+            if (e.key !== ' ' && e.key !== 'Tab' && e.key !== 'Enter') return;
+            const s = window.getSelection();
+            if (!s || !s.rangeCount || !s.isCollapsed) return;
+            const node = s.anchorNode, offset = s.anchorOffset;
+            if (!node || node.nodeType !== 3) return;
+            if (cancelledShortcutAt && cancelledShortcutAt.node === node && cancelledShortcutAt.end === offset) { cancelledShortcutAt = null; return; }
+            cancelledShortcutAt = null;
+            const ed = node.parentElement && node.parentElement.closest('[contenteditable="true"]');
+            if (!isBodyEditable(ed)) return;
+            // Look at the text before the caret across the whole body (typing can split text nodes),
+            // so "x;late" mid-word never triggers but "Hi ;late" does
+            const pre = document.createRange(); pre.setStart(ed, 0); pre.setEnd(node, offset);
+            const m = pre.toString().slice(-40).match(/(^|[\s (])(;[\p{L}\p{N}_-]{1,30})$/u);
+            if (!m || m[2].length > offset) return; // shortcut must sit inside this one text node
+            const owner = shortcutOwner(m[2].toLowerCase());
+            if (!owner) return;
+            e.preventDefault(); e.stopPropagation();
+            expandShortcut(ed, node, offset - m[2].length, offset, owner);
+        }, true); // capture phase: run before Outlook handles Tab/Enter
+    }
+    function expandShortcut(ed, node, start, end, owner) {
+        const typed = node.textContent.slice(start, end);
+        // Park the cursor right after the shortcut so the variable box doesn't lose our place
+        const r = document.createRange(); r.setStart(node, end); r.collapse(true);
+        lastEditable = ed; lastRange = r.cloneRange();
+        const usage = { messageBodies: 'body', conditionals: 'cond', signatures: 'sig' }[owner.key];
+        cancelledShortcutAt = { node, end }; // cleared below if the user applies or skips
+        showVariableModal([owner.it.content || ''], ([filled]) => {
+            cancelledShortcutAt = null;
+            // Remove the shortcut text (only if it is still there and unchanged), then insert
+            if (document.contains(node) && node.textContent.slice(start, end) === typed) {
+                const del = document.createRange(); del.setStart(node, start); del.setEnd(node, end); del.deleteContents();
+                const at = document.createRange(); at.setStart(node, start); at.collapse(true);
+                lastEditable = ed; lastRange = at;
+            }
+            if (insertIntoCompose(filled)) { trackUsage(usage, owner.it.name); showToast('Expanded ' + typed + ' → "' + owner.it.name + '"', 'success'); refreshUI(); }
+        });
+    }
+
     function showSnippetModal() {
         const { overlay, body, btns } = modalShell('📌 Insert Snippet at Cursor');
         body.appendChild(el('div', { className: 'ett-modal-description', textContent: 'Pick one piece to insert where your cursor is in the email.' }));
         const all = [];
         [['messageBodies', 'Body'], ['conditionals', 'Cond'], ['signatures', 'Sig']].forEach(([k, label]) =>
-            currentData[k].forEach((it, i) => all.push({ type: label, name: itemName(it, i), content: it.content || '' })));
+            currentData[k].forEach((it, i) => all.push({ type: label, name: itemName(it, i), content: it.content || '', shortcut: it.shortcut || '' })));
         const search = el('input', { className: 'ett-input', type: 'text', placeholder: 'Filter snippets…', style: { marginBottom: '8px' } });
         const list = el('div', { style: { maxHeight: '260px', overflowY: 'auto', border: '1px solid var(--e-border)', borderRadius: '8px' } });
         const render = () => {
             clear(list);
             const f = search.value.toLowerCase();
-            const rows = all.filter(it => !f || it.name.toLowerCase().includes(f) || it.content.toLowerCase().includes(f));
+            const rows = all.filter(it => !f || it.name.toLowerCase().includes(f) || it.content.toLowerCase().includes(f) || (it.shortcut && it.shortcut.includes(f)));
             if (!rows.length) { list.appendChild(el('div', { className: 'ett-empty', textContent: all.length ? 'No matches' : 'No snippets yet' })); return; }
             rows.forEach(it => list.appendChild(el('div', { className: 'ett-snip-row', onClick: () => {
                 overlay.remove();
                 showVariableModal([it.content], ([filled]) => { if (insertIntoCompose(filled)) showToast('Inserted "' + it.name + '"', 'success'); });
-            } }, [el('span', { className: 'ett-ms-name', textContent: it.name }), el('span', { className: 'ett-badge', textContent: it.type })])));
+            } }, [el('span', { className: 'ett-ms-name', textContent: it.name }), it.shortcut ? el('span', { className: 'ett-var-auto', textContent: it.shortcut }) : null, el('span', { className: 'ett-badge', textContent: it.type })].filter(Boolean))));
         };
         search.addEventListener('input', render);
         body.appendChild(search); body.appendChild(list); render();
@@ -881,8 +1050,10 @@
                 f.options.forEach(o => inp.appendChild(el('option', { value: o.value, textContent: o.label })));
                 inp.value = String(f.value);
             } else { inp = el('input', { className: 'ett-input', type: 'text' }); inp.value = f.value || ''; }
+            if (f.placeholder) inp.placeholder = f.placeholder;
             inputs[f.key] = inp;
             body.appendChild(inp);
+            if (f.help) body.appendChild(el('div', { className: 'ett-var-help', textContent: f.help }));
         });
         const save = () => {
             const vals = {}; Object.keys(inputs).forEach(k => { vals[k] = inputs[k].value; });
@@ -988,6 +1159,7 @@
             const off = currentData.contentTypes.length;
             d.messageBodies.concat(d.conditionals).forEach(it => { if (it.contentTypeId != null) it.contentTypeId += off; });
             Object.keys(DEFAULT_DATA).forEach(k => { currentData[k] = currentData[k].concat(d[k]); });
+            dedupeShortcuts(currentData); // an imported ;shortcut that clashes with an existing one is dropped
             showToast('Merged successfully!', 'success');
         }
         saveData(); saveSelections(); refreshUI(); updatePreview(); refreshBackupList();
@@ -1075,7 +1247,7 @@
 
         content.appendChild(el('button', { className: 'ett-insert-btn', textContent: '📧 Insert Template into Email', onClick: insertTemplate }));
         content.appendChild(el('button', { className: 'ett-snippet-btn', textContent: '📌 Insert Snippet at Cursor', onClick: showSnippetModal }));
-        content.appendChild(el('div', { className: 'ett-shortcut-hint', textContent: 'Ctrl+Shift+E show · Ctrl+Shift+M editor mode · while the panel has focus: Ctrl+Enter insert · Esc collapse · Ctrl+Z undo' }));
+        content.appendChild(el('div', { className: 'ett-shortcut-hint', textContent: 'Ctrl+Shift+E show · Ctrl+Shift+M editor mode · while the panel has focus: Ctrl+Enter insert · Esc collapse · Ctrl+Z undo · in an email: ;shortcut + Space expands' }));
 
         // Editor-only: Import / Export
         const ies = el('div', { className: 'ett-tool-section ett-editor-only' });
@@ -1295,6 +1467,7 @@
             if (cfg.multi && it.contentTypeId != null && currentData.contentTypes[it.contentTypeId]) {
                 name.appendChild(el('span', { className: 'ett-badge', textContent: itemName(currentData.contentTypes[it.contentTypeId], it.contentTypeId) }));
             }
+            if (it.shortcut) name.appendChild(el('span', { className: 'ett-var-auto', textContent: it.shortcut, title: 'Type ' + it.shortcut + ' then Space in an email', style: { marginLeft: '4px' } }));
             const count = cfg.key === 'contentTypes' ? 0 : getUsageCount(cfg.usage, it.name);
             if (count) name.appendChild(el('span', { className: 'ett-usage-count', textContent: ' ×' + count }));
             row.appendChild(name);
@@ -1440,6 +1613,7 @@
         makeDraggable(containerEl);
         setupGlobalListeners();
         trackCursor();
+        setupShortcutExpander();
 
         refreshProfileSelect();
         refreshUI();
