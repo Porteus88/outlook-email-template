@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Outlook Email Template Tool
 // @namespace    https://github.com/Porteus88/outlook-email-template
-// @version      2.2.0
+// @version      2.3.0
 // @description  Email template builder for Outlook web. Use mode = simple dropdowns; Editor mode = add, edit, reorder, duplicate, delete, favourites, import/export, backups. Output always follows list order. Profiles, {{variables}}, dark mode, undo, snippets, CC/BCC, usage tracking.
 // @author       Clint (Porteus88)
 // @match        https://outlook.office.com/*
@@ -20,7 +20,7 @@
 (function () {
     'use strict';
 
-    const VERSION = '2.2.0';
+    const VERSION = '2.3.0';
     let initAttempts = 0;
     const MAX_ATTEMPTS = 50;
 
@@ -73,7 +73,7 @@
             box-shadow:0 8px 32px rgba(0,0,0,.18),0 2px 8px rgba(0,0,0,.08);
             z-index:2147483646;
         }
-        @media (max-width: 480px) { .ett-container { right:8px; } }
+        @media (max-width: 480px) { .ett-container { right:8px; } .ett-sc-input { width:58px; } }
         .ett-container.ett-collapsed { width:60px !important; height:60px !important; min-width:0; border-radius:30px; overflow:hidden; }
         .ett-container.ett-collapsed .ett-content,
         .ett-container.ett-collapsed .ett-header-title,
@@ -258,6 +258,18 @@
         .ett-var-row .ett-input { flex:1; min-width:0; }
         .ett-var-auto { font-size:9px; font-weight:700; text-transform:uppercase; letter-spacing:.04em; color:var(--e-badge-tx); background:var(--e-badge-bg); border-radius:3px; padding:1px 5px; white-space:nowrap; }
         .ett-var-help { font-size:11px; color:var(--e-muted); margin-top:4px; line-height:1.5; }
+        .ett-sc-input { width:74px; flex-shrink:0; padding:3px 6px; font-size:11px; font-family:inherit; border:1px solid var(--e-border); border-radius:4px; background:var(--e-bg); color:var(--e-text); }
+        .ett-sc-input::placeholder { color:var(--e-faint); }
+        .ett-sc-input:focus { outline:none; border-color:var(--e-badge-tx); box-shadow:0 0 0 2px var(--e-badge-bg); }
+        .ett-sc-input.ett-has-sc { background:var(--e-badge-bg); color:var(--e-badge-tx); font-weight:600; }
+        .ett-combo-box { margin-top:10px; padding:10px; border:1px solid var(--e-border); border-radius:8px; background:var(--e-bg2); }
+        .ett-combo-title { font-size:11px; font-weight:600; color:var(--e-text2); margin-bottom:6px; }
+        .ett-combo-save { display:flex; gap:6px; align-items:center; }
+        .ett-combo-save .ett-input { flex:1; min-width:0; padding:6px 8px; font-size:12px; }
+        .ett-combo-save .ett-btn { flex-shrink:0; }
+        .ett-combo-list, .ett-sc-list { margin-top:8px; border:1px solid var(--e-border); border-radius:6px; background:var(--e-bg); max-height:240px; overflow-y:auto; }
+        .ett-combo-list:empty { display:none; }
+        .ett-sc-type { font-size:9px; font-weight:700; text-transform:uppercase; color:var(--e-muted); min-width:34px; flex-shrink:0; }
     `;
 
     // ============================================================================
@@ -293,10 +305,25 @@
             if (it.contentTypeId === '' || it.contentTypeId === undefined || it.contentTypeId === null) it.contentTypeId = null;
             else { const n = parseInt(it.contentTypeId, 10); it.contentTypeId = (isNaN(n) || n < 0 || n >= out.contentTypes.length) ? null : n; }
         }));
+        // v2.3.0: shortcut sets — a saved content type + bodies + add-ons + signature
+        out.combos = (Array.isArray(d.combos) ? d.combos : []).map(c => normalizeCombo(c, out)).filter(Boolean);
         dedupeShortcuts(out);
         return out;
     }
+    function normalizeCombo(c, data) {
+        if (!c || typeof c !== 'object') return null;
+        const one = (v, arr) => (Number.isInteger(v) && arr[v]) ? v : null;
+        const many = (v, arr) => uniqSorted((Array.isArray(v) ? v : []).filter(i => Number.isInteger(i) && arr[i]));
+        return {
+            shortcut: c.shortcut,
+            contentType: one(c.contentType, data.contentTypes),
+            messageBodies: many(c.messageBodies, data.messageBodies),
+            conditionals: many(c.conditionals, data.conditionals),
+            signature: one(c.signature, data.signatures)
+        };
+    }
     // v2.2.0: keep shortcuts valid and unique (first one wins, e.g. after a merge import)
+    // v2.3.0: also covers shortcut sets; a set without a valid shortcut is dropped
     function dedupeShortcuts(data) {
         const seen = new Set();
         SHORTCUT_KEYS.forEach(k => data[k].forEach(it => {
@@ -304,6 +331,12 @@
             const sc = normalizeShortcut(it.shortcut);
             if (!sc || seen.has(sc)) delete it.shortcut; else { it.shortcut = sc; seen.add(sc); }
         }));
+        if (!Array.isArray(data.combos)) data.combos = [];
+        data.combos = data.combos.filter(c => {
+            const sc = normalizeShortcut(c.shortcut);
+            if (!sc || seen.has(sc)) return false;
+            c.shortcut = sc; seen.add(sc); return true;
+        });
     }
     function normalizeSel(s) {
         const out = clone(DEFAULT_SEL);
@@ -409,16 +442,19 @@
     }
 
     // Items linked to the selected content type (or to all types)
-    function matchesCT(it) {
-        return sel.contentType === null || it.contentTypeId === null || it.contentTypeId === undefined || it.contentTypeId === sel.contentType;
+    // s = a selection object (the panel's choices by default, or a saved shortcut set)
+    function matchesCT(it, s) {
+        s = s || sel;
+        return s.contentType === null || it.contentTypeId === null || it.contentTypeId === undefined || it.contentTypeId === s.contentType;
     }
 
     // Selected indices for a list, ALWAYS in list order (not click order)
-    function orderedSel(key) {
+    function orderedSel(key, s) {
+        s = s || sel;
         const arr = currentData[key];
-        const v = sel[SEL_KEY[key]];
-        if (Array.isArray(v)) return uniqSorted(v.filter(i => arr[i] && matchesCT(arr[i])));
-        return (v !== null && arr[v]) ? [v] : [];
+        const v = s[SEL_KEY[key]];
+        if (Array.isArray(v)) return uniqSorted(v.filter(i => arr[i] && matchesCT(arr[i], s)));
+        return (v !== null && v !== undefined && arr[v]) ? [v] : [];
     }
 
     function validateSelections() {
@@ -466,10 +502,18 @@
         if (key === 'contentTypes') {
             ctRefs = ['messageBodies', 'conditionals'].map(k => currentData[k].map(it => it.contentTypeId == null ? null : (arr[it.contentTypeId] || undefined)));
         }
+        // v2.3.0: shortcut sets point at items by position too — remember the items themselves
+        const comboObjs = (currentData.combos || []).map(c => Array.isArray(c[sk]) ? c[sk].map(i => arr[i]) : (c[sk] != null ? arr[c[sk]] : null));
         fn(arr);
         if (Array.isArray(selObjs)) sel[sk] = uniqSorted(selObjs.map(o => arr.indexOf(o)).filter(i => i >= 0));
         else if (selObjs) { const ni = arr.indexOf(selObjs); sel[sk] = ni >= 0 ? ni : null; }
         else sel[sk] = null;
+        (currentData.combos || []).forEach((c, ci) => {
+            const o = comboObjs[ci];
+            if (Array.isArray(o)) c[sk] = uniqSorted(o.map(x => arr.indexOf(x)).filter(i => i >= 0));
+            else if (o) { const ni = arr.indexOf(o); c[sk] = ni >= 0 ? ni : null; }
+            else c[sk] = null;
+        });
         if (ctRefs) {
             ['messageBodies', 'conditionals'].forEach((k, ki) => currentData[k].forEach((it, ii) => {
                 const r = ctRefs[ki][ii];
@@ -522,6 +566,8 @@
             const i = currentData[key].findIndex(it => it.shortcut === sc);
             if (i >= 0) return { key, i, it: currentData[key][i] };
         }
+        const ci = (currentData.combos || []).findIndex(c => c.shortcut === sc);
+        if (ci >= 0) return { key: 'combos', i: ci, it: Object.assign({ name: 'shortcut set ' + sc }, currentData.combos[ci]) };
         return null;
     }
     // Returns false (and shows a toast) if the shortcut is malformed or already used by another item
@@ -564,6 +610,9 @@
     function deleteItem(cfg, i) {
         const it = currentData[cfg.key][i]; if (!it) return;
         let msg = 'Delete "' + itemName(it, i) + '"?';
+        const sk = SEL_KEY[cfg.key];
+        const inSets = (currentData.combos || []).filter(c => Array.isArray(c[sk]) ? c[sk].includes(i) : c[sk] === i).map(c => c.shortcut);
+        if (inSets.length) msg += '\n\nIt will also be removed from shortcut set(s): ' + inSets.join(', ');
         if (cfg.key === 'contentTypes') {
             const linked = currentData.messageBodies.concat(currentData.conditionals).filter(x => x.contentTypeId === i).length;
             if (linked) msg += '\n\n' + linked + ' linked item(s) will become "All content types".';
@@ -772,21 +821,23 @@
     // ============================================================================
     // PREVIEW + OUTPUT (all parts built in LIST ORDER)
     // ============================================================================
-    function generatePreviewContent() {
+    // s = selection object (panel choices by default, or a saved shortcut set)
+    function generatePreviewContent(s) {
+        s = s || sel;
         let subject = null, cc = null, bcc = null;
         const parts = [];
-        const ct = sel.contentType !== null ? currentData.contentTypes[sel.contentType] : null;
+        const ct = (s.contentType !== null && s.contentType !== undefined) ? currentData.contentTypes[s.contentType] : null;
         if (ct) { subject = ct.subject || null; cc = ct.cc || null; bcc = ct.bcc || null; }
-        const bodies = orderedSel('messageBodies').map(i => currentData.messageBodies[i].content);
+        const bodies = orderedSel('messageBodies', s).map(i => currentData.messageBodies[i].content);
         if (bodies.length) parts.push({ type: 'body', content: bodies.join('\n\n') });
-        const conds = orderedSel('conditionals').map(i => currentData.conditionals[i].content);
+        const conds = orderedSel('conditionals', s).map(i => currentData.conditionals[i].content);
         if (conds.length) parts.push({ type: 'conditional', content: conds.join('\n\n') });
-        const sig = orderedSel('signatures');
+        const sig = orderedSel('signatures', s);
         if (sig.length) parts.push({ type: 'signature', content: currentData.signatures[sig[0]].content });
         return { subject, cc, bcc, parts };
     }
-    function buildTemplateText() {
-        return generatePreviewContent().parts.map(p => p.content || '').join('\n\n');
+    function buildTemplateText(s) {
+        return generatePreviewContent(s).parts.map(p => p.content || '').join('\n\n');
     }
     function updatePreview() {
         const pb = document.getElementById('ett-preview-box'); if (!pb) return;
@@ -920,8 +971,9 @@
         }, f ? 0 : 400);
     }
     // subjectText has already had {{variables}} filled in
-    function fillSubjectAndCcBcc(subjectText) {
-        const ct = sel.contentType !== null ? currentData.contentTypes[sel.contentType] : null;
+    function fillSubjectAndCcBcc(subjectText, s) {
+        s = s || sel;
+        const ct = (s.contentType !== null && s.contentType !== undefined) ? currentData.contentTypes[s.contentType] : null;
         if (!ct) return;
         if (subjectText) {
             const inp = findSubjectInput();
@@ -932,21 +984,27 @@
         const doBcc = () => { if (ct.bcc) fillRecipient('Bcc', ct.bcc); };
         if (ct.cc) fillRecipient('Cc', ct.cc, () => setTimeout(doBcc, 200)); else doBcc();
     }
-    function insertTemplate() {
-        const t = buildTemplateText();
-        if (!t.trim()) { showToast('Choose at least one message part.', 'error'); return; }
-        const ct = sel.contentType !== null ? currentData.contentTypes[sel.contentType] : null;
+    function insertTemplate() { insertSelection(sel); }
+    // Full insert of a selection (the panel's choices, or a saved shortcut set):
+    // body text + subject + CC/BCC. beforeInsert runs after the fill-in box is applied
+    // (used to remove a typed ;shortcut); onCancel-free: nothing happens if the box is closed.
+    function insertSelection(s, beforeInsert, doneMsg) {
+        const t = buildTemplateText(s);
+        if (!t.trim()) { showToast(s === sel ? 'Choose at least one message part.' : 'That shortcut set has no parts left.', 'error'); return false; }
+        const ct = (s.contentType !== null && s.contentType !== undefined) ? currentData.contentTypes[s.contentType] : null;
         const subject = (ct && ct.subject) || '';
         showVariableModal([t, subject], ([filled, filledSubject]) => {
+            if (beforeInsert) beforeInsert();
             if (!insertIntoCompose(filled)) return;
             // v2.1.1: usage is counted only when the template is actually inserted (not on Skip/Cancel)
-            orderedSel('messageBodies').forEach(i => trackUsage('body', currentData.messageBodies[i].name));
-            orderedSel('conditionals').forEach(i => trackUsage('cond', currentData.conditionals[i].name));
-            orderedSel('signatures').forEach(i => trackUsage('sig', currentData.signatures[i].name));
-            fillSubjectAndCcBcc(filledSubject);
-            showToast('Template inserted!', 'success');
+            orderedSel('messageBodies', s).forEach(i => trackUsage('body', currentData.messageBodies[i].name));
+            orderedSel('conditionals', s).forEach(i => trackUsage('cond', currentData.conditionals[i].name));
+            orderedSel('signatures', s).forEach(i => trackUsage('sig', currentData.signatures[i].name));
+            fillSubjectAndCcBcc(filledSubject, s);
+            showToast(doneMsg || 'Template inserted!', 'success');
             refreshUI();
         });
+        return true;
     }
 
     // ============================================================================
@@ -986,16 +1044,24 @@
         // Park the cursor right after the shortcut so the variable box doesn't lose our place
         const r = document.createRange(); r.setStart(node, end); r.collapse(true);
         lastEditable = ed; lastRange = r.cloneRange();
-        const usage = { messageBodies: 'body', conditionals: 'cond', signatures: 'sig' }[owner.key];
         cancelledShortcutAt = { node, end }; // cleared below if the user applies or skips
-        showVariableModal([owner.it.content || ''], ([filled]) => {
+        // Remove the shortcut text (only if it is still there and unchanged) and park the cursor there
+        const removeTyped = () => {
             cancelledShortcutAt = null;
-            // Remove the shortcut text (only if it is still there and unchanged), then insert
             if (document.contains(node) && node.textContent.slice(start, end) === typed) {
                 const del = document.createRange(); del.setStart(node, start); del.setEnd(node, end); del.deleteContents();
                 const at = document.createRange(); at.setStart(node, start); at.collapse(true);
                 lastEditable = ed; lastRange = at;
             }
+        };
+        // v2.3.0: a shortcut set inserts the whole template (all parts + subject/CC/BCC)
+        if (owner.key === 'combos') {
+            if (!insertSelection(owner.it, removeTyped, 'Expanded ' + typed + ' (shortcut set)')) cancelledShortcutAt = null;
+            return;
+        }
+        const usage = { messageBodies: 'body', conditionals: 'cond', signatures: 'sig' }[owner.key];
+        showVariableModal([owner.it.content || ''], ([filled]) => {
+            removeTyped();
             if (insertIntoCompose(filled)) { trackUsage(usage, owner.it.name); showToast('Expanded ' + typed + ' → "' + owner.it.name + '"', 'success'); refreshUI(); }
         });
     }
@@ -1148,7 +1214,7 @@
     function processImport(imported, mode) {
         if (!imported || typeof imported !== 'object' || Array.isArray(imported)) { showToast('That file is not a template export.', 'error'); return false; }
         const strip = (arr) => (Array.isArray(arr) ? arr : []).map(it => { const c = {}; Object.entries(it || {}).forEach(([k, v]) => { if (!k.startsWith('_')) c[k] = v; }); return c; }).filter(it => Object.keys(it).length);
-        const d = normalizeData({ contentTypes: strip(imported.contentTypes), messageBodies: strip(imported.messageBodies), conditionals: strip(imported.conditionals), signatures: strip(imported.signatures) });
+        const d = normalizeData({ contentTypes: strip(imported.contentTypes), messageBodies: strip(imported.messageBodies), conditionals: strip(imported.conditionals), signatures: strip(imported.signatures), combos: imported.combos });
         // v2.1.1: a wrong/empty JSON file in "Replace All" mode used to silently wipe every template
         if (!Object.keys(DEFAULT_DATA).some(k => d[k].length)) { showToast('No templates found in that file — nothing imported.', 'error'); return false; }
         createBackup('Before import'); pushUndo('Import');
@@ -1158,7 +1224,13 @@
         } else {
             const off = currentData.contentTypes.length;
             d.messageBodies.concat(d.conditionals).forEach(it => { if (it.contentTypeId != null) it.contentTypeId += off; });
+            // v2.3.0: imported shortcut sets point at the imported items, which now sit after the existing ones
+            const offs = {}; Object.keys(DEFAULT_DATA).forEach(k => { offs[SEL_KEY[k]] = currentData[k].length; });
+            d.combos.forEach(c => Object.keys(offs).forEach(f => {
+                if (Array.isArray(c[f])) c[f] = c[f].map(i => i + offs[f]); else if (c[f] != null) c[f] += offs[f];
+            }));
             Object.keys(DEFAULT_DATA).forEach(k => { currentData[k] = currentData[k].concat(d[k]); });
+            currentData.combos = (currentData.combos || []).concat(d.combos);
             dedupeShortcuts(currentData); // an imported ;shortcut that clashes with an existing one is dropped
             showToast('Merged successfully!', 'success');
         }
@@ -1247,7 +1319,27 @@
 
         content.appendChild(el('button', { className: 'ett-insert-btn', textContent: '📧 Insert Template into Email', onClick: insertTemplate }));
         content.appendChild(el('button', { className: 'ett-snippet-btn', textContent: '📌 Insert Snippet at Cursor', onClick: showSnippetModal }));
+
+        // v2.3.0: save the current choices as a shortcut set
+        const comboInput = el('input', { className: 'ett-input', type: 'text', id: 'ett-combo-input', placeholder: ';latechem', 'aria-label': 'Shortcut for these choices' });
+        comboInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); saveComboFromPanel(comboInput); } });
+        content.appendChild(el('div', { className: 'ett-combo-box' }, [
+            el('div', { className: 'ett-combo-title', textContent: '⌨ Save these choices as a shortcut' }),
+            el('div', { className: 'ett-combo-save' }, [comboInput, el('button', { className: 'ett-btn ett-btn-primary', textContent: 'Save', onClick: () => saveComboFromPanel(comboInput) })]),
+            el('div', { className: 'ett-var-help', textContent: 'Type the shortcut in an email and press Space to insert this whole set (content type, bodies, add-ons, signature, subject, CC/BCC).' }),
+            el('div', { className: 'ett-combo-list', id: 'ett-combo-list' })
+        ]));
         content.appendChild(el('div', { className: 'ett-shortcut-hint', textContent: 'Ctrl+Shift+E show · Ctrl+Shift+M editor mode · while the panel has focus: Ctrl+Enter insert · Esc collapse · Ctrl+Z undo · in an email: ;shortcut + Space expands' }));
+
+        // v2.3.0 Editor-only: every shortcut in one place
+        const scs = el('div', { className: 'ett-tool-section ett-editor-only' });
+        const scFilter = el('input', { className: 'ett-input', type: 'text', id: 'ett-sc-filter', placeholder: 'Filter by name or shortcut…', style: { marginTop: '8px', padding: '5px 8px', fontSize: '11px' } });
+        scFilter.addEventListener('input', renderShortcutList);
+        scs.appendChild(el('div', { className: 'ett-section-header' }, [el('span', { className: 'ett-section-indicator' }), '⌨ Shortcuts', el('span', { className: 'ett-section-count', id: 'ett-sc-count' })]));
+        scs.appendChild(el('div', { className: 'ett-var-help', textContent: 'Every body, add-on, signature and saved set. Type a shortcut in a box and press Enter; clear the box to remove it.' }));
+        scs.appendChild(scFilter);
+        scs.appendChild(el('div', { className: 'ett-sc-list', id: 'ett-sc-list' }));
+        content.appendChild(scs);
 
         // Editor-only: Import / Export
         const ies = el('div', { className: 'ett-tool-section ett-editor-only' });
@@ -1467,10 +1559,17 @@
             if (cfg.multi && it.contentTypeId != null && currentData.contentTypes[it.contentTypeId]) {
                 name.appendChild(el('span', { className: 'ett-badge', textContent: itemName(currentData.contentTypes[it.contentTypeId], it.contentTypeId) }));
             }
-            if (it.shortcut) name.appendChild(el('span', { className: 'ett-var-auto', textContent: it.shortcut, title: 'Type ' + it.shortcut + ' then Space in an email', style: { marginLeft: '4px' } }));
             const count = cfg.key === 'contentTypes' ? 0 : getUsageCount(cfg.usage, it.name);
             if (count) name.appendChild(el('span', { className: 'ett-usage-count', textContent: ' ×' + count }));
             row.appendChild(name);
+            // v2.3.0: shortcut box right on the row (bodies, add-ons, signatures)
+            if (SHORTCUT_KEYS.includes(cfg.key)) {
+                const box = shortcutBox(it.shortcut, (raw) => setPartShortcut(cfg.key, i, raw));
+                // inputs inside a draggable row can't be clicked into properly — pause dragging while typing
+                box.addEventListener('focus', () => { row.draggable = false; });
+                box.addEventListener('blur', () => { row.draggable = !f; });
+                row.appendChild(box);
+            }
             row.appendChild(el('div', { className: 'ett-mctrls' }, [
                 ibtn('▲', 'Move up', () => moveItem(cfg, i, i - 1), i === 0),
                 ibtn('▼', 'Move down', () => moveItem(cfg, i, i + 1), i === arr.length - 1),
@@ -1499,9 +1598,143 @@
         if (!shown) rowsEl.appendChild(el('div', { className: 'ett-empty', textContent: 'No matches' }));
     }
 
+    // ============================================================================
+    // v2.3.0: SHORTCUT BOXES, SHORTCUT SETS, ALL-SHORTCUTS LIST
+    // ============================================================================
+    // A small text box holding a ;shortcut. commit(raw) returns false to reject (box reverts).
+    function shortcutBox(value, commit, placeholder) {
+        value = value || '';
+        const inp = el('input', { className: 'ett-sc-input' + (value ? ' ett-has-sc' : ''), type: 'text', placeholder: placeholder || ';shortcut',
+            title: 'Shortcut: type it in an email, then press Space. Enter to save, Esc to undo, clear to remove.', 'aria-label': 'Shortcut' });
+        inp.value = value;
+        inp.addEventListener('change', () => {
+            if (inp.value.trim().toLowerCase() === value) { inp.value = value; return; }
+            if (commit(inp.value) === false) inp.value = value;
+        });
+        inp.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') { e.preventDefault(); inp.blur(); }
+            else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); inp.value = value; inp.blur(); }
+        });
+        inp.addEventListener('mousedown', (e) => e.stopPropagation()); // don't start a row drag
+        return inp;
+    }
+    function setPartShortcut(key, i, raw) {
+        const v = { shortcut: raw };
+        if (!checkShortcut(v, key, i)) return false;
+        mutateList(key, v.shortcut ? 'Set shortcut ' + v.shortcut : 'Remove shortcut', arr => { if (v.shortcut) arr[i].shortcut = v.shortcut; else delete arr[i].shortcut; });
+        showToast(v.shortcut ? 'Shortcut ' + v.shortcut + ' saved' : 'Shortcut removed', 'success');
+        return true;
+    }
+    function mutateCombos(label, fn) {
+        pushUndo(label);
+        if (!Array.isArray(currentData.combos)) currentData.combos = [];
+        fn(currentData.combos);
+        saveData(); refreshUI();
+    }
+    function panelChoicesAsCombo(shortcut) {
+        return { shortcut, contentType: sel.contentType, messageBodies: orderedSel('messageBodies'), conditionals: orderedSel('conditionals'), signature: orderedSel('signatures')[0] ?? null };
+    }
+    const comboIsEmpty = (c) => c.contentType === null && !c.messageBodies.length && !c.conditionals.length && c.signature === null;
+    function saveComboFromPanel(input) {
+        const sc = normalizeShortcut(input.value);
+        if (!sc) { showToast(sc === null ? 'Shortcuts use letters, numbers, - or _ only (e.g. ;latechem)' : 'Type a shortcut first, e.g. ;latechem', 'error'); input.focus(); return; }
+        const combo = panelChoicesAsCombo(sc);
+        if (comboIsEmpty(combo)) { showToast('Choose some parts above first.', 'error'); return; }
+        const owner = shortcutOwner(sc);
+        if (owner && owner.key !== 'combos') { showToast(sc + ' is already used by "' + owner.it.name + '"', 'error'); return; }
+        if (owner && !confirm(sc + ' already exists. Replace it with the current choices?')) return;
+        mutateCombos(owner ? 'Replace set ' + sc : 'Save set ' + sc, list => { if (owner) list[owner.i] = combo; else list.push(combo); });
+        input.value = '';
+        showToast((owner ? 'Updated ' : 'Saved ') + sc + ' — type it in an email and press Space', 'success');
+    }
+    function setComboShortcut(ci, raw) {
+        if (!String(raw || '').trim()) { showToast('A set needs a shortcut — use × to delete the set instead.', 'error'); return false; }
+        const v = { shortcut: raw };
+        if (!checkShortcut(v, 'combos', ci)) return false;
+        mutateCombos('Rename set ' + v.shortcut, list => { list[ci].shortcut = v.shortcut; });
+        showToast('Renamed to ' + v.shortcut, 'success');
+        return true;
+    }
+    function loadCombo(ci) {
+        const c = currentData.combos[ci]; if (!c) return;
+        sel = normalizeSel({ contentType: c.contentType, messageBodies: c.messageBodies.slice(), conditionals: c.conditionals.slice(), signature: c.signature });
+        validateSelections(); refreshUI(); updatePreview();
+        showToast('Loaded ' + c.shortcut + ' into the panel', 'info');
+    }
+    function replaceCombo(ci) {
+        const c = currentData.combos[ci]; if (!c) return;
+        const combo = panelChoicesAsCombo(c.shortcut);
+        if (comboIsEmpty(combo)) { showToast('Choose some parts above first.', 'error'); return; }
+        if (!confirm('Replace ' + c.shortcut + ' with the current choices?')) return;
+        mutateCombos('Replace set ' + c.shortcut, list => { list[ci] = combo; });
+        showToast('Updated ' + c.shortcut, 'success');
+    }
+    function deleteCombo(ci) {
+        const c = currentData.combos[ci]; if (!c) return;
+        if (!confirm('Delete shortcut set ' + c.shortcut + '? (The parts themselves are kept.)')) return;
+        mutateCombos('Delete set ' + c.shortcut, list => list.splice(ci, 1));
+        showToast('Deleted ' + c.shortcut, 'info');
+    }
+    // "Late work · 2 bodies · 1 add-on · Mr. S"; long form lists every part name (for tooltips)
+    function comboSummary(c, long) {
+        const d = currentData, bits = [];
+        const ct = c.contentType !== null ? d.contentTypes[c.contentType] : null;
+        const names = (key, idx) => idx.map(i => itemName(d[key][i], i));
+        const bodies = names('messageBodies', c.messageBodies), conds = names('conditionals', c.conditionals);
+        const sig = c.signature !== null && d.signatures[c.signature] ? itemName(d.signatures[c.signature], c.signature) : null;
+        if (long) {
+            if (ct) bits.push('Type: ' + itemName(ct, c.contentType));
+            if (bodies.length) bits.push('Bodies: ' + bodies.join(', '));
+            if (conds.length) bits.push('Add-ons: ' + conds.join(', '));
+            if (sig) bits.push('Signature: ' + sig);
+            return bits.join('\n') || '(empty)';
+        }
+        bits.push(ct ? itemName(ct, c.contentType) : 'No type');
+        if (bodies.length) bits.push(bodies.length === 1 ? bodies[0] : bodies.length + ' bodies');
+        if (conds.length) bits.push(conds.length + (conds.length === 1 ? ' add-on' : ' add-ons'));
+        if (sig) bits.push(sig);
+        return bits.join(' · ');
+    }
+    function renderCombos() {
+        const list = document.getElementById('ett-combo-list'); if (!list) return;
+        clear(list);
+        (currentData.combos || []).forEach((c, ci) => {
+            list.appendChild(el('div', { className: 'ett-mrow' }, [
+                shortcutBox(c.shortcut, (raw) => setComboShortcut(ci, raw)),
+                el('div', { className: 'ett-mname', title: comboSummary(c, true), textContent: comboSummary(c) }),
+                el('div', { className: 'ett-mctrls' }, [
+                    ibtn('↥', 'Load these choices into the panel', () => loadCombo(ci), false, 'ett-ib-edit'),
+                    ibtn('⟳', 'Replace with the current choices', () => replaceCombo(ci), false, 'ett-ib-clone'),
+                    ibtn('×', 'Delete this set', () => deleteCombo(ci), false, 'ett-ib-del')
+                ])
+            ]));
+        });
+    }
+    function renderShortcutList() {
+        const list = document.getElementById('ett-sc-list'); if (!list) return;
+        const fEl = document.getElementById('ett-sc-filter');
+        const f = fEl ? fEl.value.trim().toLowerCase() : '';
+        clear(list);
+        const rows = [];
+        [['messageBodies', 'Body'], ['conditionals', 'Add-on'], ['signatures', 'Sig']].forEach(([key, label]) =>
+            currentData[key].forEach((it, i) => rows.push({ label, name: itemName(it, i), title: it.content || '', sc: it.shortcut || '', commit: (raw) => setPartShortcut(key, i, raw) })));
+        (currentData.combos || []).forEach((c, ci) => rows.push({ label: 'Set', name: comboSummary(c), title: comboSummary(c, true), sc: c.shortcut, commit: (raw) => setComboShortcut(ci, raw) }));
+        const total = rows.filter(r => r.sc).length;
+        const cnt = document.getElementById('ett-sc-count'); if (cnt) cnt.textContent = String(total);
+        const shown = rows.filter(r => !f || r.name.toLowerCase().includes(f) || r.sc.includes(f) || r.label.toLowerCase().includes(f));
+        if (!shown.length) { list.appendChild(el('div', { className: 'ett-empty', textContent: rows.length ? 'No matches' : 'Nothing here yet' })); return; }
+        shown.forEach(r => list.appendChild(el('div', { className: 'ett-mrow' }, [
+            el('span', { className: 'ett-sc-type', textContent: r.label }),
+            el('div', { className: 'ett-mname', title: r.title, textContent: r.name }),
+            shortcutBox(r.sc, r.commit)
+        ])));
+    }
+
     function refreshUI() {
         if (!currentData) return;
         renderSections();
+        renderCombos();
+        renderShortcutList();
     }
 
     // ============================================================================

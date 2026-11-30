@@ -39,12 +39,38 @@ These are filled in for you in the fill-in box (marked **AUTO**). You can still 
 If no one is in the To field yet, the name boxes stay empty for you to type.
 
 ## Type-to-expand shortcuts
-In Editor mode, edit any Message Body, Conditional Add-on or Signature and fill in **Shortcut**, e.g. `;late`.
-Then in any email, type `;late` and press Space/Tab/Enter: the shortcut is replaced with that text
+In any email, type a shortcut such as `;late` and press Space/Tab/Enter: it is replaced with that text
 (the fill-in box appears first if it has `{{variables}}`). Shortcuts start with `;`, must be unique,
 and only trigger at the start of a word. Press Esc in the fill-in box to cancel and keep what you typed.
 
+**Shortcut for one part** (a body, add-on or signature) — in Editor mode, type it in the small box on
+that item's row and press Enter. Clear the box to remove it. (The item's ✎ Edit window has the same field.)
+
+**Shortcut set** (a whole template) — pick a content type, bodies, add-ons and signature as usual, then
+in **Save these choices as a shortcut** (under the Insert button) type e.g. `;latechem` and click Save.
+Typing `;latechem` in an email then inserts every part in list order and fills the subject, CC and BCC,
+just like the Insert button (a subject you typed or a reply's "RE:" is never overwritten).
+Each saved set is listed under the box:
+
+| Button | Does |
+|---|---|
+| shortcut box | Rename the set's shortcut (Enter to save) |
+| ↥ | Load the set's choices into the panel to check or change them |
+| ⟳ | Replace the set with the panel's current choices |
+| × | Delete the set (the parts themselves are kept) |
+
+Sets follow their items when you reorder or duplicate; a deleted item is dropped from any set that used it.
+
+**All shortcuts in one place** — Editor mode has a **⌨ Shortcuts** section listing every body, add-on,
+signature and set with its shortcut box, plus a filter.
+
 ## Changelog
+### 2.3.0
+- **Shortcut sets:** save the panel's choices (content type + bodies + add-ons + signature) under one `;shortcut`; typing it in an email does a full insert including subject/CC/BCC. Load, replace, rename or delete sets from the list under the Insert button.
+- **Shortcut box on every row** in Editor mode for bodies, add-ons and signatures (Enter saves, Esc reverts, empty removes).
+- **⌨ Shortcuts section** in Editor mode lists every part and set with its shortcut, with a filter.
+- Sets are saved per profile, included in export/import/backups and undo, and stay linked to the right items after reorder/delete; deleting an item warns which sets use it.
+
 ### 2.2.0
 - **Automatic variables:** `{{first_name}}`, `{{last_name}}`, `{{full_name}}` from the To field; `{{today}}`, `{{date+N}}`, `{{date-N}}`, `{{schoolday+N}}`. Shown as AUTO in the fill-in box and editable.
 - **Type-to-expand shortcuts:** give any body, add-on or signature a `;shortcut`; typing it + Space/Tab/Enter in the message body inserts the text in place.
