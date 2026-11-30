@@ -24,6 +24,23 @@ Tampermonkey userscript that adds a floating template builder to Outlook on the 
 - `{{variable}}` placeholders prompt for values on insert.
 
 ## Changelog
+### 2.1.1
+- Insert now works in Outlook's message body again (its "…press Alt+F10 to exit" label was mistaken for the To field).
+- With no remembered cursor, text goes at the top of the body — above the signature and the quoted thread in replies.
+- No open email? The template is copied to the clipboard instead.
+- `{{variables}}` in the subject line are filled in too, using the same prompt as the body.
+- Subject is never overwritten if you typed one or it's a reply ("RE: …").
+- CC/BCC filling handles both input and contenteditable recipient fields, fills one after the other, and says so if a field can't be found.
+- Dark mode detection no longer treats a transparent page background as black; falls back to the system setting.
+- Usage counts only go up when a template is actually inserted (not on Skip/Cancel).
+- Changing content type keeps the signature and any parts that still apply.
+- New bodies/add-ons default to the current content type.
+- Import rejects files with no templates (an empty or wrong file in "Replace All" mode used to wipe everything).
+- Deleting a profile saves a backup first and clears its stored data.
+- Out-of-range content-type links are cleaned up on load.
+- Resizing grows the panel to the right as expected.
+- Sample templates use distinct variable names (`{{recipient}}`, `{{my_name}}`, `{{topic}}`).
+
 ### 2.1.0
 - Editor-mode toggle; use mode shows only dropdowns (multi-select dropdowns for bodies and add-ons, with filter, ⚡ Auto and Clear).
 - Inserted text, preview and dropdown summary follow list order, not click order.

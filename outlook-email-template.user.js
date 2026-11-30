@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Outlook Email Template Tool
 // @namespace    https://github.com/Porteus88/outlook-email-template
-// @version      2.1.0
+// @version      2.1.1
 // @description  Email template builder for Outlook web. Use mode = simple dropdowns; Editor mode = add, edit, reorder, duplicate, delete, favourites, import/export, backups. Output always follows list order. Profiles, {{variables}}, dark mode, undo, snippets, CC/BCC, usage tracking.
 // @author       Clint (Porteus88)
 // @match        https://outlook.office.com/*
@@ -20,7 +20,7 @@
 (function () {
     'use strict';
 
-    const VERSION = '2.1.0';
+    const VERSION = '2.1.1';
     let initAttempts = 0;
     const MAX_ATTEMPTS = 50;
 
@@ -286,7 +286,7 @@
         Object.keys(out).forEach(k => { if (Array.isArray(d[k])) out[k] = d[k].filter(it => it && typeof it === 'object'); });
         ['messageBodies', 'conditionals'].forEach(k => out[k].forEach(it => {
             if (it.contentTypeId === '' || it.contentTypeId === undefined || it.contentTypeId === null) it.contentTypeId = null;
-            else { const n = parseInt(it.contentTypeId, 10); it.contentTypeId = isNaN(n) ? null : n; }
+            else { const n = parseInt(it.contentTypeId, 10); it.contentTypeId = (isNaN(n) || n < 0 || n >= out.contentTypes.length) ? null : n; }
         }));
         return out;
     }
@@ -402,7 +402,7 @@
     function orderedSel(key) {
         const arr = currentData[key];
         const v = sel[SEL_KEY[key]];
-        if (Array.isArray(v)) return uniqSorted(v.filter(i => arr[i]));
+        if (Array.isArray(v)) return uniqSorted(v.filter(i => arr[i] && matchesCT(arr[i])));
         return (v !== null && arr[v]) ? [v] : [];
     }
 
@@ -499,7 +499,7 @@
         return out;
     }
     function addItem(cfg) {
-        showModal('Add ' + cfg.title, fieldsFor(cfg, null), (v) => {
+        showModal('Add ' + cfg.title, fieldsFor(cfg, cfg.multi ? { contentTypeId: sel.contentType } : null), (v) => {
             if (!v.name.trim()) { showToast('Name is required', 'error'); return false; }
             const base = { favorite: false };
             if (cfg.multi) base.contentTypeId = sel.contentType; // default link = current content type
@@ -570,10 +570,17 @@
         refreshUI();
         if (!silent) showToast(editorMode ? 'Editor mode on' : 'Editor mode off', 'info');
     }
+    // v2.1.1 fix: a transparent body (rgba(0,0,0,0)) used to read as "black" and force dark mode
     function detectOutlookDarkMode() {
-        const bg = window.getComputedStyle(document.body).backgroundColor;
-        const m = bg && bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
-        return m ? (parseInt(m[1], 10) * 299 + parseInt(m[2], 10) * 587 + parseInt(m[3], 10) * 114) / 1000 < 128 : false;
+        const nodes = [document.querySelector('[data-app-section="Main"]'), document.querySelector('[role="main"]'), document.body, document.documentElement];
+        for (const n of nodes) {
+            if (!n) continue;
+            const m = window.getComputedStyle(n).backgroundColor.match(/rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?/);
+            if (!m) continue;
+            if (m[4] !== undefined && parseFloat(m[4]) < 0.5) continue; // transparent — look further up
+            return (parseFloat(m[1]) * 299 + parseFloat(m[2]) * 587 + parseFloat(m[3]) * 114) / 1000 < 128;
+        }
+        return !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
     }
     function setDarkMode(on) {
         isDarkMode = !!on;
@@ -625,9 +632,10 @@
     function fillVariables(text, values) {
         return text.replace(/\{\{([^}]+)\}\}/g, (match, vn) => { const t = vn.trim(); return values[t] ? values[t] : match; });
     }
-    function showVariableModal(template, callback) {
-        const variables = extractVariables(template);
-        if (!variables.length) { callback(template); return; }
+    // texts: array of strings (e.g. [body, subject]); callback receives the filled array in the same order
+    function showVariableModal(texts, callback) {
+        const variables = Array.from(new Set([].concat(...texts.map(t => extractVariables(t || '')))));
+        if (!variables.length) { callback(texts); return; }
         const inputs = [];
         const { overlay, body, btns } = modalShell('📝 Fill in Template Variables');
         body.appendChild(el('div', { className: 'ett-modal-description', textContent: 'Fill in values below. Leave blank to keep the placeholder.' }));
@@ -636,9 +644,9 @@
             inputs.push({ v, inp });
             body.appendChild(el('div', { className: 'ett-var-row' }, [el('span', { className: 'ett-var-name', textContent: '{{' + v + '}}' }), inp]));
         });
-        const apply = () => { const vals = {}; inputs.forEach(x => { vals[x.v] = x.inp.value; }); overlay.remove(); callback(fillVariables(template, vals)); };
+        const apply = () => { const vals = {}; inputs.forEach(x => { vals[x.v] = x.inp.value; }); overlay.remove(); callback(texts.map(t => fillVariables(t || '', vals))); };
         inputs.forEach(x => x.inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); apply(); } }));
-        btns.appendChild(el('button', { className: 'ett-btn ett-btn-secondary', textContent: 'Skip', onClick: () => { overlay.remove(); callback(template); } }));
+        btns.appendChild(el('button', { className: 'ett-btn ett-btn-secondary', textContent: 'Skip', onClick: () => { overlay.remove(); callback(texts); } }));
         btns.appendChild(el('button', { className: 'ett-btn ett-btn-primary', textContent: 'Apply & Insert', onClick: apply }));
         setTimeout(() => inputs[0].inp.focus(), 50);
     }
@@ -685,9 +693,14 @@
     // ============================================================================
     // INSERT INTO OUTLOOK
     // ============================================================================
-    const NON_BODY_LABEL = /\b(to|cc|bcc|subject|search)\b/i;
+    // v2.1.1 fix: the old pattern matched the word "to" anywhere, which rejected Outlook's
+    // body label "Message body, press Alt+F10 to exit". Now only labels that START with To/Cc/Bcc
+    // (the recipient wells) or mention subject/search are excluded.
     function isBodyEditable(ed) {
-        return ed && ed.isContentEditable && !ed.closest('.ett-root') && !NON_BODY_LABEL.test(ed.getAttribute('aria-label') || '');
+        if (!ed || !ed.isContentEditable || ed.closest('.ett-root')) return false;
+        const label = (ed.getAttribute('aria-label') || '').trim();
+        if (/message body/i.test(label)) return true;
+        return !/^(to|cc|bcc)\b/i.test(label) && !/\b(subject|search)\b/i.test(label);
     }
     // Remember where the cursor was in the message body, so clicking the panel doesn't lose it
     function trackCursor() {
@@ -706,13 +719,24 @@
     }
     function insertIntoCompose(text) {
         const area = (lastEditable && document.contains(lastEditable)) ? lastEditable : findComposeBody();
-        if (!area) { showToast('Open a new email first, then click in the body.', 'error'); return false; }
+        if (!area) {
+            try { navigator.clipboard.writeText(text).then(() => showToast('No open email found — copied to clipboard instead.', 'info'), () => showToast('Open a new email first, then click in the body.', 'error')); }
+            catch (e) { showToast('Open a new email first, then click in the body.', 'error'); }
+            return false;
+        }
         try {
             area.focus();
             const s = window.getSelection();
             let range;
             if (lastRange && area === lastEditable && area.contains(lastRange.startContainer)) range = lastRange.cloneRange();
-            else { range = document.createRange(); range.selectNodeContents(area); range.collapse(false); }
+            else {
+                // No remembered cursor: insert at the TOP of the body so the text lands above the
+                // signature and above the quoted thread in replies (v2.1.0 appended at the very end).
+                range = document.createRange();
+                const first = area.firstElementChild;
+                range.selectNodeContents(first && /^(DIV|P)$/.test(first.tagName) ? first : area);
+                range.collapse(true);
+            }
             s.removeAllRanges(); s.addRange(range);
             range.deleteContents();
             const frag = document.createDocumentFragment();
@@ -737,32 +761,74 @@
         inp.dispatchEvent(new Event('input', { bubbles: true }));
         inp.dispatchEvent(new Event('change', { bubbles: true }));
     }
-    function fillSubjectAndCcBcc() {
+    let lastSetSubject = null;
+    function findSubjectInput() {
+        for (const s of ['input[aria-label*="Subject"]', 'input[placeholder*="Subject"]', 'input[aria-label="Add a subject"]', 'input[placeholder*="subject"]']) {
+            const inp = document.querySelector(s);
+            if (inp && !inp.closest('.ett-root')) return inp;
+        }
+        return null;
+    }
+    // Recipient wells are <input> in some Outlook builds and contenteditable <div> in others
+    function findRecipientField(label) {
+        const re = new RegExp('^' + label + '\\b', 'i');
+        for (const n of document.querySelectorAll('input[aria-label], [contenteditable="true"][aria-label]')) {
+            if (!n.closest('.ett-root') && re.test((n.getAttribute('aria-label') || '').trim())) return n;
+        }
+        return null;
+    }
+    function findRecipientToggle(label) {
+        const re = new RegExp('^(show\\s+|add\\s+)?' + label + '$', 'i');
+        for (const b of document.querySelectorAll('button')) {
+            if (b.closest('.ett-root')) continue;
+            const t = (b.getAttribute('aria-label') || b.getAttribute('title') || b.textContent || '').trim();
+            if (re.test(t)) return b;
+        }
+        return null;
+    }
+    function typeIntoField(node, value) {
+        node.focus();
+        if (node.tagName === 'INPUT') setNativeValue(node, value);
+        else if (!document.execCommand('insertText', false, value)) { node.textContent += value; node.dispatchEvent(new Event('input', { bubbles: true })); }
+    }
+    function fillRecipient(label, value, done) {
+        let f = findRecipientField(label);
+        if (!f) { const b = findRecipientToggle(label); if (b) b.click(); }
+        setTimeout(() => {
+            f = f || findRecipientField(label);
+            if (f) typeIntoField(f, value.replace(/[;,\s]*$/, '') + ';');
+            else showToast(label + ' field not found — add "' + value + '" manually.', 'info');
+            if (done) done();
+        }, f ? 0 : 400);
+    }
+    // subjectText has already had {{variables}} filled in
+    function fillSubjectAndCcBcc(subjectText) {
         const ct = sel.contentType !== null ? currentData.contentTypes[sel.contentType] : null;
         if (!ct) return;
-        if (ct.subject) {
-            for (const s of ['input[aria-label*="Subject"]', 'input[placeholder*="Subject"]', 'input[aria-label="Add a subject"]']) {
-                const inp = document.querySelector(s);
-                if (inp && !inp.closest('.ett-root')) { setNativeValue(inp, ct.subject); break; }
-            }
+        if (subjectText) {
+            const inp = findSubjectInput();
+            // v2.1.1: never overwrite a subject the user typed or a reply's "RE: …" subject
+            if (inp && (!inp.value.trim() || inp.value === lastSetSubject)) { setNativeValue(inp, subjectText); lastSetSubject = subjectText; }
         }
-        const fillRecipient = (label, value) => {
-            try {
-                const b = document.querySelector('button[aria-label*="' + label + '"], button[title*="' + label + '"]');
-                if (b) b.click();
-                setTimeout(() => { const i = document.querySelector('input[aria-label*="' + label + '"]'); if (i) setNativeValue(i, value); }, 300);
-            } catch (e) { /* ignore */ }
-        };
-        if (ct.cc) fillRecipient('Cc', ct.cc);
-        if (ct.bcc) fillRecipient('Bcc', ct.bcc);
+        // Run sequentially so the two fields don't fight over focus
+        const doBcc = () => { if (ct.bcc) fillRecipient('Bcc', ct.bcc); };
+        if (ct.cc) fillRecipient('Cc', ct.cc, () => setTimeout(doBcc, 200)); else doBcc();
     }
     function insertTemplate() {
         const t = buildTemplateText();
         if (!t.trim()) { showToast('Choose at least one message part.', 'error'); return; }
-        orderedSel('messageBodies').forEach(i => trackUsage('body', currentData.messageBodies[i].name));
-        orderedSel('conditionals').forEach(i => trackUsage('cond', currentData.conditionals[i].name));
-        orderedSel('signatures').forEach(i => trackUsage('sig', currentData.signatures[i].name));
-        showVariableModal(t, (filled) => { if (insertIntoCompose(filled)) { fillSubjectAndCcBcc(); showToast('Template inserted!', 'success'); refreshUI(); } });
+        const ct = sel.contentType !== null ? currentData.contentTypes[sel.contentType] : null;
+        const subject = (ct && ct.subject) || '';
+        showVariableModal([t, subject], ([filled, filledSubject]) => {
+            if (!insertIntoCompose(filled)) return;
+            // v2.1.1: usage is counted only when the template is actually inserted (not on Skip/Cancel)
+            orderedSel('messageBodies').forEach(i => trackUsage('body', currentData.messageBodies[i].name));
+            orderedSel('conditionals').forEach(i => trackUsage('cond', currentData.conditionals[i].name));
+            orderedSel('signatures').forEach(i => trackUsage('sig', currentData.signatures[i].name));
+            fillSubjectAndCcBcc(filledSubject);
+            showToast('Template inserted!', 'success');
+            refreshUI();
+        });
     }
 
     function showSnippetModal() {
@@ -780,7 +846,7 @@
             if (!rows.length) { list.appendChild(el('div', { className: 'ett-empty', textContent: all.length ? 'No matches' : 'No snippets yet' })); return; }
             rows.forEach(it => list.appendChild(el('div', { className: 'ett-snip-row', onClick: () => {
                 overlay.remove();
-                showVariableModal(it.content, (filled) => { if (insertIntoCompose(filled)) showToast('Inserted "' + it.name + '"', 'success'); });
+                showVariableModal([it.content], ([filled]) => { if (insertIntoCompose(filled)) showToast('Inserted "' + it.name + '"', 'success'); });
             } }, [el('span', { className: 'ett-ms-name', textContent: it.name }), el('span', { className: 'ett-badge', textContent: it.type })])));
         };
         search.addEventListener('input', render);
@@ -861,10 +927,10 @@
     }
     function downloadBlankTemplate() {
         const t = {
-            contentTypes: [{ name: 'Meeting Request', subject: 'Meeting Request: [Topic]', cc: '', bcc: '' }],
-            messageBodies: [{ name: 'Greeting', content: 'Dear {{name}},\n\nI hope this email finds you well.', contentTypeId: null, favorite: false }],
+            contentTypes: [{ name: 'Meeting Request', subject: 'Meeting Request: {{topic}}', cc: '', bcc: '' }],
+            messageBodies: [{ name: 'Greeting', content: 'Dear {{recipient}},\n\nI hope this email finds you well.', contentTypeId: null, favorite: false }],
             conditionals: [{ name: 'Urgency Note', content: 'Please note this requires attention by {{deadline}}.', contentTypeId: null, favorite: false }],
-            signatures: [{ name: 'Professional', content: 'Best regards,\n\n{{name}}\n{{title}}', favorite: false }]
+            signatures: [{ name: 'Professional', content: 'Best regards,\n\n{{my_name}}\n{{my_title}}', favorite: false }]
         };
         downloadFile(JSON.stringify(t, null, 2), 'email-template-blank.json', 'application/json');
         showToast('Blank template downloaded', 'success');
@@ -900,14 +966,21 @@
             if (!chosen) { showToast('Select a file first', 'error'); return; }
             const mode = overlay.querySelector('input[name="ett-import-mode"]:checked').value;
             const reader = new FileReader();
-            reader.onload = (e) => { try { processImport(JSON.parse(e.target.result), mode); overlay.remove(); } catch (err) { showToast('Invalid JSON: ' + err.message, 'error'); } };
+            reader.onload = (e) => {
+                let parsed;
+                try { parsed = JSON.parse(e.target.result); } catch (err) { showToast('Invalid JSON: ' + err.message, 'error'); return; }
+                if (processImport(parsed, mode)) overlay.remove();
+            };
             reader.readAsText(chosen);
         } }));
     }
     function processImport(imported, mode) {
-        createBackup('Before import'); pushUndo('Import');
+        if (!imported || typeof imported !== 'object' || Array.isArray(imported)) { showToast('That file is not a template export.', 'error'); return false; }
         const strip = (arr) => (Array.isArray(arr) ? arr : []).map(it => { const c = {}; Object.entries(it || {}).forEach(([k, v]) => { if (!k.startsWith('_')) c[k] = v; }); return c; }).filter(it => Object.keys(it).length);
         const d = normalizeData({ contentTypes: strip(imported.contentTypes), messageBodies: strip(imported.messageBodies), conditionals: strip(imported.conditionals), signatures: strip(imported.signatures) });
+        // v2.1.1: a wrong/empty JSON file in "Replace All" mode used to silently wipe every template
+        if (!Object.keys(DEFAULT_DATA).some(k => d[k].length)) { showToast('No templates found in that file — nothing imported.', 'error'); return false; }
+        createBackup('Before import'); pushUndo('Import');
         if (mode === 'replace') {
             currentData = d; sel = clone(DEFAULT_SEL);
             showToast('Imported: ' + d.contentTypes.length + ' types, ' + d.messageBodies.length + ' bodies', 'success');
@@ -918,6 +991,7 @@
             showToast('Merged successfully!', 'success');
         }
         saveData(); saveSelections(); refreshUI(); updatePreview(); refreshBackupList();
+        return true;
     }
 
     // ============================================================================
@@ -958,11 +1032,15 @@
             const p = profilesData.profiles.find(x => x.id === profilesData.activeId);
             if (!confirm('Delete profile "' + (p ? p.name : '') + '"? Its templates will be removed.')) return;
             const idx = profilesData.profiles.findIndex(x => x.id === profilesData.activeId);
+            const deadId = profilesData.activeId;
+            createBackup('Before deleting profile'); // restorable from the Backups list
+            gmSet(dataKey(deadId), ''); gmSet(selStoreKey(deadId), '');
             profilesData.profiles.splice(idx, 1);
             profilesData.activeId = profilesData.profiles[0].id; saveProfiles();
             currentData = loadProfileData(profilesData.activeId); sel = loadProfileSel(profilesData.activeId);
             undoStack = []; updateUndoBar(); validateSelections(); refreshProfileSelect(); refreshUI(); updatePreview();
-            showToast('Profile deleted', 'info');
+            refreshBackupList();
+            showToast('Profile deleted (a backup was saved)', 'info');
         } }));
         container.appendChild(pb);
 
@@ -1089,7 +1167,12 @@
         s.addEventListener('change', (e) => {
             const v = e.target.value === '' ? null : parseInt(e.target.value, 10);
             if (cfg.key === 'contentTypes') {
-                if (v !== sel.contentType) { sel.contentType = v; sel.messageBodies = []; sel.conditionals = []; sel.signature = null; }
+                if (v !== sel.contentType) {
+                    // v2.1.1: keep the signature and any parts that still apply to the new type
+                    sel.contentType = v;
+                    sel.messageBodies = sel.messageBodies.filter(i => currentData.messageBodies[i] && matchesCT(currentData.messageBodies[i]));
+                    sel.conditionals = sel.conditionals.filter(i => currentData.conditionals[i] && matchesCT(currentData.conditionals[i]));
+                }
                 saveSelections(); refreshUI();
             } else { sel.signature = v; saveSelections(); }
             updatePreview();
@@ -1272,6 +1355,8 @@
         handle.addEventListener('mousedown', (e) => {
             resizing = true; sx = e.clientX; sy = e.clientY;
             const r = container.getBoundingClientRect(); sw = r.width; sh = r.height;
+            // Anchor by the left edge so dragging the handle right makes the panel grow right
+            container.style.left = r.left + 'px'; container.style.top = r.top + 'px'; container.style.right = 'auto';
             e.preventDefault(); e.stopPropagation();
         });
         document.addEventListener('mousemove', (e) => {
